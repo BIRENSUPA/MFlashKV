@@ -535,6 +535,25 @@ static int prepare_hbm_queue(struct kt_target *q,unsigned int index)
     if(!ret)live_qps[index]++;
     return ret;
 }
+/* Exclusive DRAM queues only. A new claim expects zeroed queue memory and fresh
+ * head, tail and phase, so delete the NVMe pair and create it again. Deleting the
+ * SQ makes the controller finish or abort its commands before it completes. */
+static int recycle_io_queues(struct kt_target *q)
+{
+    struct kt_target *controller=targets[(q-&targets[0][0])/MFLASHKV_QPS];
+    struct nvme_command cmd={};
+    int ret;
+    lockdep_assert_held(&target_lock);
+    cmd.delete_queue.opcode=nvme_admin_delete_sq;
+    cmd.delete_queue.qid=cpu_to_le16(q->ep.qid);
+    ret=admin_submit(controller,&cmd);if(ret)return ret;
+    memset(&cmd,0,sizeof(cmd));
+    cmd.delete_queue.opcode=nvme_admin_delete_cq;
+    cmd.delete_queue.qid=cpu_to_le16(q->ep.qid);
+    ret=admin_submit(controller,&cmd);if(ret)return ret;
+    memset(q->queues,0,q->queue_bytes);
+    return create_io_queues(controller,q);
+}
 #ifdef MFLASHKV_SHARED
 #include "shared_nvme.h"
 #endif
@@ -685,7 +704,13 @@ static int target_release(struct inode *inode,struct file *file)
             q->state=q->state==MFLASHKV_LOCAL_RETIRED?MFLASHKV_NVME_READY:MFLASHKV_FAULTED;
         else
 #endif
-        q->state=MFLASHKV_LOCAL_RETIRED;
+        if(hbm || lifecycle!=READY)
+            q->state=MFLASHKV_LOCAL_RETIRED;
+        else if(recycle_io_queues(q)) {
+            q->state=MFLASHKV_FAULTED;
+            pr_err("mflashkv_target: QID %u reset failed; stop the target before reuse\n",q->ep.qid);
+        } else
+            q->state=MFLASHKV_NVME_READY;
     }
 #endif
     for(i=0;i<nbdfs;i++)for(j=0;j<queue_count;j++)
