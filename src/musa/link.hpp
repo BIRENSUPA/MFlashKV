@@ -1,7 +1,13 @@
 #pragma once
-#include "../gpu_link.hpp"
+#include "mflashkv/io.hpp"
+#include "mflashkv/nvme.hpp"
 
 namespace mflashkv {
+inline constexpr bool valid_queue_depth(uint32_t depth) {
+    return (depth == 256 || depth == 512 || depth == 1024 || depth == 2048) && depth <= kQueueDepth;
+}
+static_assert(valid_queue_depth(kQueueDepth), "DEPTH must be 256, 512, 1024 or 2048");
+
 namespace detail {
 // Two control segments plus six payload segments fit in two 64-byte blocks.
 inline constexpr unsigned kMaxSge = 6;

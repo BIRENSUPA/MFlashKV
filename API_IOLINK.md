@@ -61,7 +61,15 @@ int read_batch(const mflashkv::IoBatch* batches, uint32_t n, mflashkv::Stream st
 
 ### RoCE connection and memory
 
-1. Call `create_context` with the GPU and local HCA. CUDA and MUSA require a GID index and accept `port` and `path_mtu`. HIP uses XIO's port and GID selection. Only HIP uses `provider` and `nic_queue_depth`. Serialize host calls on each context.
+Set `gpu`, `hca`, `rd_atomic` and `traffic_class` directly on `ContextOptions`. The selected backend defines the fields under `backend`. For example, set `options.backend.gid_index` on CUDA or MUSA, and `options.backend.provider` on HIP.
+
+| Backend | `ContextOptions::backend` | `LinkOptions::backend` |
+|---|---|---|
+| CUDA | `gid_index`, `port`, `path_mtu`, `timeout_ns` | — |
+| HIP | `provider`, `nic_queue_depth`, `timeout_ns` | — |
+| MUSA | `gid_index`, `port`, `path_mtu` | `max_polls` |
+
+1. Call `create_context` with the GPU and local HCA. CUDA and MUSA require a GID index. HIP uses XIO's port and GID selection. Serialize host calls on each context.
 2. Pass the target endpoint to `prepare_link`, exchange the local peer with the SSD host, then call `activate_link` after the target acknowledges the connection. Each link owns one local RC queue pair and one remote NVMe queue pair.
 3. Call `register_buffer` for each payload allocation or range. Supply the corresponding address and `buffer.view.lkey` for each page. CUDA and MUSA allow multiple links to share a registration in one context. HIP currently needs one context per link and a separate registration in each context. Batch metadata requires only GPU access.
 
@@ -128,7 +136,7 @@ Graph capture is not exercised by the examples. Stop submissions before calling 
 
 ## MUSA
 
-MUSA supports RoCE with DRAM staging. `LinkOptions::max_polls` bounds NIC completion polls per wave. The time-based `ContextOptions::timeout_ns` applies to CUDA and HIP. Stop submissions and retire graphs before `close_context`. Free payload memory only after cleanup succeeds.
+MUSA supports RoCE with DRAM staging. Set `link_options.backend.max_polls` to bound NIC completion polls per wave. Stop submissions and retire graphs before `close_context`. Free payload memory only after cleanup succeeds.
 
 ## Ascend
 

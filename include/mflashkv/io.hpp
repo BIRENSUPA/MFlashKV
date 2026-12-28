@@ -10,13 +10,40 @@
 
 #if defined(MFLASHKV_BACKEND_CUDA)
 #include <cuda_runtime_api.h>
-namespace mflashkv { using Stream = cudaStream_t; }
+namespace mflashkv {
+using Stream = cudaStream_t;
+struct BackendContextOptions {
+    int gid_index = -1;
+    uint32_t port = 1;
+    uint32_t path_mtu = 0; // bytes, zero selects the active port MTU
+    uint64_t timeout_ns = 5000000000ULL; // NVMe completion deadline per wave
+};
+struct BackendLinkOptions {};
+} // namespace mflashkv
 #elif defined(MFLASHKV_BACKEND_HIP)
 #include <hip/hip_runtime_api.h>
-namespace mflashkv { using Stream = hipStream_t; }
+namespace mflashkv {
+using Stream = hipStream_t;
+struct BackendContextOptions {
+    const char* provider = nullptr; // XIO probes the available providers
+    uint32_t nic_queue_depth = 256; // RNIC SQ and CQ entries
+    uint64_t timeout_ns = 5000000000ULL; // NVMe completion deadline per wave
+};
+struct BackendLinkOptions {};
+} // namespace mflashkv
 #elif defined(MFLASHKV_BACKEND_MUSA)
 #include <musa_runtime_api.h>
-namespace mflashkv { using Stream = musaStream_t; }
+namespace mflashkv {
+using Stream = musaStream_t;
+struct BackendContextOptions {
+    int gid_index = -1;
+    uint32_t port = 1;
+    uint32_t path_mtu = 0; // bytes, zero selects the active port MTU
+};
+struct BackendLinkOptions {
+    uint32_t max_polls = 10000000; // RNIC completion polls per wave
+};
+} // namespace mflashkv
 #endif
 
 #ifndef MFLASHKV_IO_DEPTH
@@ -41,14 +68,9 @@ enum class LinkLifecycle : uint32_t { Empty, Prepared, Ready, Closing, RecoveryR
 struct ContextOptions {
     int gpu = 0;
     const char* hca = nullptr;
-    int gid_index = -1; // CUDA and MUSA. XIO selects a GID on port 1.
-    uint64_t timeout_ns = 5000000000ULL; // CUDA and HIP NVMe completion deadline per wave
     uint32_t rd_atomic = 16; // match the target setting
-    uint32_t port = 1; // CUDA and MUSA
-    uint32_t path_mtu = 0; // CUDA and MUSA, zero selects the active port MTU
     uint32_t traffic_class = 0;
-    const char* provider = nullptr; // XIO only, nullptr probes
-    uint32_t nic_queue_depth = 256; // XIO only, RNIC SQ and CQ entries
+    BackendContextOptions backend{};
 };
 struct LocalLinkOptions {
     int gpu = 0;
@@ -61,7 +83,7 @@ struct LinkOptions {
     uint32_t ssd_id = 0;
     mflashkv_endpoint endpoint{};
     uint64_t first_block = 0, block_count = 0; // zero count selects the remaining blocks
-    uint32_t max_polls = 10000000; // MUSA only, RNIC completion polls per wave
+    BackendLinkOptions backend{};
 };
 
 struct BufferView {

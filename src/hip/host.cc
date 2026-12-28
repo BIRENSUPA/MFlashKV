@@ -160,14 +160,15 @@ static int import_endpoint(const LinkOptions& options, DeviceLink& q) {
 
 namespace mflashkv {
 int create_context(const ContextOptions& options, IoContext** out) {
+    const auto& backend = options.backend;
     if (!out || *out || !options.hca || !*options.hca || options.gpu < 0 || options.traffic_class > 255 ||
-        !options.timeout_ns || options.timeout_ns > INT64_MAX || !options.rd_atomic ||
-        options.rd_atomic > 16 || options.nic_queue_depth < 128 || options.nic_queue_depth > 32768 ||
-        (options.nic_queue_depth & (options.nic_queue_depth - 1)))
+        !backend.timeout_ns || backend.timeout_ns > INT64_MAX || !options.rd_atomic ||
+        options.rd_atomic > 16 || backend.nic_queue_depth < 128 || backend.nic_queue_depth > 32768 ||
+        (backend.nic_queue_depth & (backend.nic_queue_depth - 1)))
         return -EINVAL;
     auto provider = xrdma::Provider::UNKNOWN; // probes every provider rocm-xio was built with
-    if (options.provider && *options.provider) {
-        provider = xrdma::provider_from_string(options.provider);
+    if (backend.provider && *backend.provider) {
+        provider = xrdma::provider_from_string(backend.provider);
         if (provider == xrdma::Provider::UNKNOWN)
             return -EINVAL;
     }
@@ -177,15 +178,15 @@ int create_context(const ContextOptions& options, IoContext** out) {
     try {
         owner = std::make_unique<IoContext>();
         owner->hca = options.hca;
-        if (options.provider)
-            owner->provider = options.provider;
+        if (backend.provider)
+            owner->provider = backend.provider;
     } catch (const std::bad_alloc&) {
         return -ENOMEM;
     }
     auto* c = owner.get();
     c->options = options;
     c->options.hca = c->hca.c_str();
-    c->options.provider = options.provider ? c->provider.c_str() : nullptr;
+    c->options.backend.provider = backend.provider ? c->provider.c_str() : nullptr;
     if (hipSetDevice(options.gpu) != hipSuccess)
         return -EINVAL;
     int rate = 0;
@@ -198,8 +199,8 @@ int create_context(const ContextOptions& options, IoContext** out) {
     xrdma::BackendConfig config{};
     config.provider = provider;
     config.gpu_device_id = options.gpu;
-    config.sq_depth = int(options.nic_queue_depth);
-    config.cq_depth = int(options.nic_queue_depth);
+    config.sq_depth = int(backend.nic_queue_depth);
+    config.cq_depth = int(backend.nic_queue_depth);
     config.traffic_class = int(options.traffic_class);
     config.loopback = false;
     config.hca_list = c->options.hca;
@@ -312,7 +313,7 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
     if (!r->storage_mr)
         return fail(-EIO);
     initial->link_id = c->next_link_id++;
-    initial->timeout_ns = c->options.timeout_ns;
+    initial->timeout_ns = c->options.backend.timeout_ns;
     initial->wall_clock_hz = c->wall_clock_hz;
     initial->rd_atomic = c->options.rd_atomic;
     initial->local = {static_cast<LocalStorage*>(r->storage.address), r->storage_mr->lkey};

@@ -15,7 +15,7 @@ Wave scheduling stays on the accelerator. Updating the requests and counts in de
 
 ## Backends
 
-CUDA, HIP and MUSA share a compile-time GPU API. The backend owns the queue layout and device code. Applications pass the opaque `link.device` handle in `IoBatch` and enqueue work on a native stream. Ascend shares the batch descriptors and manages its own URMA connections.
+CUDA, HIP and MUSA share the GPU API and target memory descriptors. Each backend defines its own options, queue state and execution flow at compile time. Applications pass the opaque `link.device` handle in `IoBatch` and enqueue work on a native stream. Ascend shares the batch descriptors and manages its own URMA connections.
 
 | Backend | Transport | Host API |
 |---|---|---|

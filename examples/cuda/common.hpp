@@ -51,7 +51,7 @@ struct Session {
         ContextOptions options;
         options.gpu = std::stoi(argv[2]);
         options.hca = argv[3];
-        options.gid_index = std::stoi(argv[4]);
+        options.backend.gid_index = std::stoi(argv[4]);
         check(create_context(options, &context), "create_context");
 
         LinkOptions remote;

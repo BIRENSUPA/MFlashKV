@@ -57,7 +57,7 @@ struct Session {
         ContextOptions options;
         options.gpu = number<int>(argv[2]);
         options.hca = argv[3];
-        options.gid_index = number<int>(argv[4]);
+        options.backend.gid_index = number<int>(argv[4]);
         check(create_context(options, &context), "create_context");
 
         LinkOptions remote;
