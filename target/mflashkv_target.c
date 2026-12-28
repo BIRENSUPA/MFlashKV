@@ -246,13 +246,14 @@ static void free_dram(struct device *dev,size_t bytes,void *cpu,dma_addr_t dma)
     dma_unmap_page(dev,dma,bytes,DMA_BIDIRECTIONAL);
     __free_pages(virt_to_page(cpu),get_order(bytes));
 }
+#define MFLASHKV_SLOT_FILL 0xa5
 static int alloc_slots(struct kt_target *q)
 {
     unsigned int slots=0, c;
     q->pool_bytes=(size_t)q->ep.buffer_slots*4096;
     for(c=0;(size_t)c*MFLASHKV_DATA_CHUNK_BYTES<q->pool_bytes;c++) {
         size_t bytes=chunk_bytes(q,c);
-        int ret=alloc_dram(&q->ssd->dev,bytes,0xa5,&q->data[c],&q->data_dma[c]);
+        int ret=alloc_dram(&q->ssd->dev,bytes,MFLASHKV_SLOT_FILL,&q->data[c],&q->data_dma[c]);
         if(ret)return ret;
         q->data_chunks++;
         ret=mflashkv_append_dma_slots(q->ep.data_dma,&slots,MFLASHKV_DEPTH,q->data_dma[c],bytes);
@@ -542,6 +543,7 @@ static int recycle_io_queues(struct kt_target *q)
 {
     struct kt_target *controller=targets[(q-&targets[0][0])/MFLASHKV_QPS];
     struct nvme_command cmd={};
+    unsigned int i;
     int ret;
     lockdep_assert_held(&target_lock);
     cmd.delete_queue.opcode=nvme_admin_delete_sq;
@@ -551,6 +553,9 @@ static int recycle_io_queues(struct kt_target *q)
     cmd.delete_queue.opcode=nvme_admin_delete_cq;
     cmd.delete_queue.qid=cpu_to_le16(q->ep.qid);
     ret=admin_submit(controller,&cmd);if(ret)return ret;
+    /* No commands remain. Restore the fill used at allocation so the next claim
+     * cannot read the previous owner's blocks. */
+    for(i=0;i<q->data_chunks;i++)memset(q->data[i],MFLASHKV_SLOT_FILL,chunk_bytes(q,i));
     memset(q->queues,0,q->queue_bytes);
     return create_io_queues(controller,q);
 }
