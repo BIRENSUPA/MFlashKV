@@ -9,7 +9,7 @@
 #include <cstring>
 #include <limits>
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 // Attribute objects carry no live transport resources. QP/CQ/PD/context
 // ownership stays in the retryable resource ledger below.
 template <typename T, doca_error_t (*Destroy)(T*)> struct VerbsAttribute {
@@ -348,9 +348,9 @@ static int import_endpoint(const LinkOptions& options, DeviceLink& q) {
     m.cqdb = e.cqdb;
     return import_slots(q.remote, e);
 }
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail
 
-namespace mflashkv::cuda {
+namespace mflashkv {
 int register_buffer(IoContext* c, void* address, size_t bytes, IoBuffer* buffer) {
     if (!c || !buffer || buffer->context || buffer->resources || bytes < kBlockBytes)
         return -EINVAL;
@@ -537,9 +537,9 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
         link->context = c;
         link->resources = r;
         link->link_id = r->id;
-        link->local = {initial.local.storage, r->storage_mr};
-        link->remote = {{r->peer, r->self, r->qp, r->cq}, initial.remote.nvme, initial.remote.memory};
+        link->remote = {initial.remote.nvme, initial.remote.memory};
         link->device = r->device;
+        link->diagnostics = {&r->device->state.fault, &r->device->statistics};
         *peer = {};
         peer->abi = MFLASHKV_ABI;
         peer->path_mtu = path_mtu;
@@ -595,9 +595,9 @@ int detail::close_roce_link(IoLink* link) {
         std::find_if(c->links.begin(), c->links.end(), [r](const auto& p) { return p.get() == r; }));
     link->transport = LinkTransport::None;
     link->device = nullptr;
+    link->diagnostics = {};
     link->context = nullptr;
     link->resources = nullptr;
-    link->local = {};
     link->remote = {};
     link->link_id = 0;
     return 0;
@@ -646,4 +646,4 @@ int close_context(IoContext** holder) {
     *holder = nullptr;
     return 0;
 }
-} // namespace mflashkv::cuda
+} // namespace mflashkv

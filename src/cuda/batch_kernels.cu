@@ -1,11 +1,11 @@
-#include "mflashkv/cuda.hpp"
+#include "link.hpp"
 #include "local.cuh"
 #ifndef MFLASHKV_CUDA_LOCAL_ONLY
 #include "batch.cuh"
 #endif
 #include <cuda_runtime.h>
 
-namespace mflashkv::cuda {
+namespace mflashkv {
 namespace {
 template <auto Post>
 __device__ bool submit_wave(DeviceLink* q, const detail::Lanes& lanes, Operation op, const IoRequest* items,
@@ -132,7 +132,7 @@ cudaError_t configure_finish_kernels() {
 }
 } // namespace detail
 
-int submit_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, Operation op) {
+int submit_batches(const IoBatch* batches, uint32_t n, Stream stream, Operation op) {
     if (!n)
         return 0;
     if (!batches || (op != Operation::Read && op != Operation::Write))
@@ -141,7 +141,7 @@ int submit_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, Oper
     return launch_status(cudaGetLastError());
 }
 
-int finish_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, ReadPolicy policy) {
+int finish_batches(const IoBatch* batches, uint32_t n, Stream stream, ReadPolicy policy) {
     if (!n)
         return 0;
     if (!batches)
@@ -158,4 +158,4 @@ int finish_batches(const IoBatch* batches, uint32_t n, cudaStream_t stream, Read
     }
     return launch_status(cudaGetLastError());
 }
-} // namespace mflashkv::cuda
+} // namespace mflashkv

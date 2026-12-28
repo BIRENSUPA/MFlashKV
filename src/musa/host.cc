@@ -8,7 +8,7 @@
 #include <new>
 #include <unistd.h>
 
-namespace mflashkv::musa {
+namespace mflashkv {
 using namespace detail;
 namespace {
 void require(bool ok, int error = EIO) {
@@ -349,18 +349,14 @@ int prepare_link(IoContext* c, const LinkOptions& o, IoLink* link, mflashkv_endp
                                IBV_QP_STATE | IBV_QP_TIMEOUT | IBV_QP_RETRY_CNT | IBV_QP_RNR_RETRY |
                                    IBV_QP_SQ_PSN | IBV_QP_MAX_QP_RD_ATOMIC));
         l->lifecycle = LinkLifecycle::Prepared;
+        link->transport = LinkTransport::RoCE;
         link->context = c;
         link->resources = l;
         link->link_id = d.link_id;
-        link->local = {l->local, l->mr};
         link->device = l->device;
+        link->diagnostics = {&l->device->state.fault, &l->device->statistics};
         const auto& e = o.endpoint;
         auto& remote = link->remote;
-        remote.connection.peer.qpn = e.qpn;
-        remote.connection.self.qpn = d.nic.qpn;
-        memcpy(remote.connection.peer.gid, e.gid, 16);
-        memcpy(remote.connection.self.gid, gid.raw, 16);
-        remote.connection.path_mtu = mtu;
         remote.nvme = {o.ssd_id, e.nsid, e.qid, e.lba_bytes, e.ns_blocks, e.depth,
                        e.buffer_slots, d.first, d.blocks};
         remote.memory = {e.sq, e.cq, e.data, e.sqdb, e.cqdb};
@@ -454,10 +450,11 @@ int close_link(IoLink* link) {
         return rc;
     if (int rc = release_link(link->resources))
         return rc;
+    link->transport = LinkTransport::None;
     link->context = nullptr;
     link->resources = nullptr;
     link->device = nullptr;
-    link->local = {};
+    link->diagnostics = {};
     link->remote = {};
     link->link_id = 0;
     return 0;
@@ -489,4 +486,4 @@ int close_context(IoContext** holder) {
     *holder = nullptr;
     return 0;
 }
-} // namespace mflashkv::musa
+} // namespace mflashkv
