@@ -7,8 +7,11 @@
 
 namespace mflashkv {
 namespace {
-template <auto Post>
-__device__ bool submit_wave(DeviceLink* q, const detail::Lanes& lanes, Operation op, const IoRequest* items,
+using detail::IssueBlock;
+using detail::Lanes;
+
+template <auto Post, class Group>
+__device__ bool submit_wave(DeviceLink* q, const Group& lanes, Operation op, const IoRequest* items,
                             uint32_t n, IoStatus* results) {
     auto& state = q->state.nvme;
     const uint32_t tail = nvme::ring_advance(state.sq_tail, n, q->remote.nvme.depth);
@@ -30,7 +33,7 @@ __device__ bool submit_wave(DeviceLink* q, const detail::Lanes& lanes, Operation
 }
 
 template <auto Post> __device__ void issue_link(const IoBatch& b, Operation op) {
-    const auto lanes = detail::group();
+    const IssueBlock lanes{threadIdx.x};
     auto* q = static_cast<DeviceLink*>(b.link);
     const uint32_t count = *b.requests.count;
     const uint32_t wave = nvme::wave_size(count, q->remote.nvme.depth);
@@ -83,11 +86,11 @@ __global__ void issue(const IoBatch* batches, Operation op) {
     const auto b = batches[blockIdx.x];
 #ifndef MFLASHKV_CUDA_LOCAL_ONLY
     if (static_cast<DeviceLink*>(b.link)->transport == LinkTransport::RoCE) {
-        issue_link<detail::post_roce>(b, op);
+        issue_link<detail::post_roce<IssueBlock>>(b, op);
         return;
     }
 #endif
-    issue_link<detail::post_local>(b, op);
+    issue_link<detail::post_local<IssueBlock>>(b, op);
 }
 
 template <bool Pipelined>
@@ -97,7 +100,7 @@ __global__ void __launch_bounds__(detail::kFinishThreads) finish(const IoBatch* 
 #ifndef MFLASHKV_CUDA_LOCAL_ONLY
     if (static_cast<DeviceLink*>(b.link)->transport == LinkTransport::RoCE) {
         if (threadIdx.x < 32)
-            finish_link<detail::post_roce, detail::finish_roce<Pipelined>>(b, seen);
+            finish_link<detail::post_roce<Lanes>, detail::finish_roce<Pipelined>>(b, seen);
         return;
     }
 #endif
@@ -107,7 +110,7 @@ __global__ void __launch_bounds__(detail::kFinishThreads) finish(const IoBatch* 
         detail::local_read_worker<Pipelined>(static_cast<DeviceLink*>(b.link), scratch, seen);
         return;
     }
-    finish_link<detail::post_local, detail::finish_local<Pipelined>>(b, seen);
+    finish_link<detail::post_local<Lanes>, detail::finish_local<Pipelined>>(b, seen);
     if (!threadIdx.x)
         scratch.count = 0;
     detail::read_barrier<1>();
@@ -137,7 +140,7 @@ int submit_batches(const IoBatch* batches, uint32_t n, Stream stream, Operation 
         return 0;
     if (!batches || (op != Operation::Read && op != Operation::Write))
         return -EINVAL;
-    issue<<<n, 32, 0, stream>>>(batches, op);
+    issue<<<n, IssueBlock::size, 0, stream>>>(batches, op);
     return launch_status(cudaGetLastError());
 }
 
