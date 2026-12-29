@@ -1,7 +1,7 @@
 #pragma once
 #include "rdma.cuh"
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 // Each group of at most kReadSge pages uses a control segment, a remote address
 // and one local data segment per page.
 __device__ inline uint32_t scatter_blocks(uint32_t n) {
@@ -174,4 +174,4 @@ __device__ inline WaveResult finish_roce(DeviceLink* q, const Lanes& L, const Su
         return WaveResult::TransportError;
     return errors ? WaveResult::NvmeError : WaveResult::Success;
 }
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail

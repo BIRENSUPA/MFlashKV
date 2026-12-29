@@ -1,9 +1,9 @@
 #pragma once
-#include "mflashkv/cuda_link.hpp"
+#include "link.hpp"
 #include <cuda_runtime.h>
 #include <cstdint>
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 // A link is owned by a warp or the whole block. Only its leader updates the doorbells.
 struct Lanes {
     unsigned mask;
@@ -99,4 +99,4 @@ __device__ inline bool consume_cq(DeviceLink* q, const Lanes& L, const SubmitSta
     return true;
 }
 
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail
