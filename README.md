@@ -131,7 +131,7 @@ sudo insmod target/mflashkv_target.ko bdfs="$SSD_BDF" serials="$SSD_SERIAL" queu
 sudo "build/cuda-local/$ARCH/d256/read" --local "$GPU" 0 1 "$BLOCK" output.bin
 ```
 
-For writes, use `write --local "$GPU" 0 1 "$BLOCK" input.bin` on a fresh QID. Slots default to DRAM. For GPU HBM, build with `make target-hbm TRANSPORT=local`, load with `hbm=1`, then run `target/target_hbm "$GPU" 0 1` and wait for `HBM READY`. HBM requires SSD peer DMA. On Ampere and Ada, [HBM reads](API_IOLINK.md#local-ssd) use one extra NVMe read per wave to make incoming writes visible to the GPU. The helper owns the HBM allocation for the session. Close the local links before stopping the target. With DRAM slots, a closed QID can be opened again. With HBM, reinitialize the target first.
+For writes, use `write --local "$GPU" 0 1 "$BLOCK" input.bin`. Slots default to DRAM. For GPU HBM, build with `make target-hbm TRANSPORT=local`, load with `hbm=1`, then run `target/target_hbm "$GPU" 0 1` and wait for `HBM READY`. HBM requires SSD peer DMA. On Ampere and Ada, [HBM reads](API_IOLINK.md#local-ssd) use one extra NVMe read per wave to make incoming writes visible to the GPU. The helper owns the HBM allocation for the session. Close the local links before stopping the target. With DRAM slots, the QID is reusable once the queue resets successfully on close. With HBM, reinitialize the target first.
 
 #### Shared local SSD
 
