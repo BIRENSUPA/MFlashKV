@@ -1,7 +1,7 @@
 #pragma once
 #include "queue.cuh"
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 inline constexpr unsigned kLocalReadWarps = 16;
 inline constexpr unsigned kFinishThreads = 32 * kLocalReadWarps;
 
@@ -273,4 +273,4 @@ __device__ inline WaveResult finish_local(DeviceLink* q, const Lanes& lanes, con
     sync(lanes);
     return errors ? WaveResult::NvmeError : WaveResult::Success;
 }
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail

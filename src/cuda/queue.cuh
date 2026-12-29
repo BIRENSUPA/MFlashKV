@@ -1,9 +1,9 @@
 #pragma once
-#include "mflashkv/cuda_link.hpp"
+#include "link.hpp"
 #include <cuda_runtime.h>
 #include <cstdint>
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 // Each CTA dedicates a warp to one link; its leader updates the queue doorbells.
 struct Lanes {
     unsigned mask;
@@ -96,4 +96,4 @@ __device__ inline bool consume_cq(DeviceLink* q, const Lanes& L, const SubmitSta
     return true;
 }
 
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail
