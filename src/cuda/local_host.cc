@@ -111,8 +111,8 @@ static void map_staging(LinkResources& r, RemoteMemory& memory, const mflashkv_l
         if (int rc = cuda_error(cuIpcOpenMemHandle(&ptr, handle, CU_IPC_MEM_LAZY_ENABLE_PEER_ACCESS)))
             throw rc;
         sq = reinterpret_cast<uint8_t*>(ptr);
-        cq = sq + MFLASHKV_SQ_BYTES;
-        pool = sq + MFLASHKV_QUEUE_BYTES;
+        cq = sq + sq_bytes;
+        pool = cq + cq_bytes;
     } else {
         if (e.buffer_kind == MFLASHKV_BUFFER_SHARED) {
             auto ring = [&](off_t offset, uint32_t bytes, uint32_t flag) {
