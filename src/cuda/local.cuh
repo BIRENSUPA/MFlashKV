@@ -29,7 +29,8 @@ __device__ inline uint8_t* slot_address(const DeviceLink* q, uint32_t slot) {
 }
 
 // The application page can begin at any byte address.
-__device__ inline void copy_page(const Lanes& lanes, uint8_t* dst, const uint8_t* src) {
+template <class Group>
+__device__ inline void copy_page(const Group& lanes, uint8_t* dst, const uint8_t* src) {
     if (((uintptr_t(dst) | uintptr_t(src)) & (alignof(uint4) - 1)) == 0) {
         for (uint32_t i = lanes.rank; i < kBlockBytes / sizeof(uint4); i += lanes.size)
             reinterpret_cast<uint4*>(dst)[i] = reinterpret_cast<const uint4*>(src)[i];
@@ -45,7 +46,8 @@ __device__ inline void nvme_doorbell(uint64_t addr, uint32_t value) {
                  : "memory");
 }
 
-__device__ inline bool post_local(DeviceLink* q, const Lanes& lanes, Operation op, const IoRequest* req,
+template <class Group>
+__device__ inline bool post_local(DeviceLink* q, const Group& lanes, Operation op, const IoRequest* req,
                                   uint32_t n, IoStatus* results, uint32_t tail) {
     const auto& nv = q->remote.nvme;
     // Most waves fit in one pass. Keep the first checked ID in a register.
@@ -53,9 +55,7 @@ __device__ inline bool post_local(DeviceLink* q, const Lanes& lanes, Operation o
     bool bad = first_id >= nv.block_count;
     for (uint32_t i = lanes.rank + lanes.size; i < n; i += lanes.size)
         bad |= req[i].block_id >= nv.block_count;
-    // Finish reposts from one warp while the other warps handle page copies.
-    const bool invalid = lanes.size > 32 ? __syncthreads_or(bad) : __any_sync(lanes.mask, bad);
-    if (invalid || q->state.fault)
+    if (lanes.any(bad) || q->state.fault)
         return false;
     const bool write = op == Operation::Write;
     if (write)

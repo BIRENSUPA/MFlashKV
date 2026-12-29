@@ -92,7 +92,7 @@ Before claiming the QID, the library checks the queue depth and block range. For
 
 ### Execution and completion
 
-Pair the two kernels in stream order, or use an event or graph edge across CUDA streams. One warp owns each link's queues. CUDA Local uses 16 warps to copy read data to the addresses in the requests. The optional final argument of `finish_batches` selects the read policy.
+Pair the two kernels in stream order, or use an event or graph edge across CUDA streams. CUDA submits the first wave with 256 threads per link. Warp 0 manages the RNIC queue and submits any subsequent waves during finish. CUDA Local uses 16 warps to copy read data to the addresses in the requests. The optional final argument of `finish_batches` selects the read policy.
 
 | Read policy | CUDA Local | CUDA RoCE |
 |---|---|---|

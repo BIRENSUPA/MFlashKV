@@ -4,22 +4,30 @@
 #include <cstdint>
 
 namespace mflashkv::detail {
-// A link is owned by a warp or the whole block. Only its leader updates the doorbells.
-struct Lanes {
-    unsigned mask;
-    uint32_t rank, size, leader;
+// The first wave uses the whole CTA. Finish reposts from warp 0.
+template <unsigned Width> struct ThreadGroup {
+    static constexpr unsigned size = Width;
+    static constexpr unsigned mask = 0xffffffffu, leader = 0;
+    uint32_t rank;
+
+    __device__ bool any(bool value) const {
+        return size == 32 ? __any_sync(mask, value) : __syncthreads_or(value);
+    }
+    __device__ bool all(bool value) const {
+        return size == 32 ? __all_sync(mask, value) : __syncthreads_and(value);
+    }
 };
+using Lanes = ThreadGroup<32>;
+using IssueBlock = ThreadGroup<256>;
+
 __device__ __forceinline__ Lanes group() {
-    uint32_t lane;
-    asm("mov.u32 %0, %%laneid;" : "=r"(lane));
-    const uint32_t size = blockDim.x >= 32 ? 32u : blockDim.x;
-    return {size == 32 ? 0xffffffffu : (1u << size) - 1u, lane, size, 0u};
+    return {threadIdx.x % 32};
 }
-__device__ __forceinline__ void sync(const Lanes& L) {
-    if (L.size > 32)
-        __syncthreads();
-    else
+template <unsigned Width> __device__ __forceinline__ void sync(const ThreadGroup<Width>& L) {
+    if constexpr (Width == 32)
         __syncwarp(L.mask);
+    else
+        __syncthreads();
 }
 // A broadcast is also a memory barrier among the lanes: the leader's queue
 // updates that precede it are visible to the others afterwards (a shuffle
