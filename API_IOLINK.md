@@ -1,22 +1,23 @@
 # IoLink and IoBatch API
 
-Use `mflashkv` for shared descriptors and `mflashkv::cuda` or `mflashkv::ascend` for the host API. Each request transfers one 4 KiB block. Host calls that return `int` report zero on success or a negative errno on failure.
+Each request transfers one 4 KiB block. All backends share the [batch descriptors](include/mflashkv/batch.hpp). Host calls that return `int` report zero on success or a negative errno on failure.
 
-| | CUDA | Ascend |
-|---|---|---|
-| Public header | [cuda.hpp](include/mflashkv/cuda.hpp) | [ascend.hpp](include/mflashkv/ascend.hpp) |
-| Link and stream | `mflashkv::cuda::IoLink` and `cudaStream_t` | `mflashkv::ascend::IoLink` and `aclrtStream` |
-| Read and write examples | [Read](examples/cuda/read.cc), [write](examples/cuda/write.cc), [setup](examples/cuda/common.hpp) | [Read](examples/ascend/read.cc), [write](examples/ascend/write.cc), [setup](examples/ascend/block_io.hpp) |
+| | CUDA | HIP | MUSA | Ascend |
+|---|---|---|---|---|
+| Header | [io.hpp](include/mflashkv/io.hpp) | [io.hpp](include/mflashkv/io.hpp) | [io.hpp](include/mflashkv/io.hpp) | [ascend.hpp](include/mflashkv/ascend.hpp) |
+| Namespace | `mflashkv` | `mflashkv` | `mflashkv` | `mflashkv::ascend` |
+| Native stream | `cudaStream_t` | `hipStream_t` | `musaStream_t` | `aclrtStream` |
+| Read and write examples | [Read](examples/cuda/read.cc), [write](examples/cuda/write.cc), [setup](examples/cuda/common.hpp) | [Read](examples/hip/read.cc), [write](examples/hip/write.cc), [setup](examples/hip/common.hpp) | [Read](examples/musa/read.cc), [write](examples/musa/write.cc), [setup](examples/musa/common.hpp) | [Read](examples/ascend/read.cc), [write](examples/ascend/write.cc), [setup](examples/ascend/block_io.hpp) |
 
 ## Requests, counts and graph replay
 
-The [shared types](include/mflashkv/batch.hpp) can be included without either SDK. Each `mflashkv::IoBatch` holds the device handle from one open link, a `RequestView` and a parallel `IoStatus` array. Use the same backend for the link and the launch. The host constructs the same descriptor for either backend.
+The [shared types](include/mflashkv/batch.hpp) require no accelerator SDK. Each `mflashkv::IoBatch` holds the device handle from one open link, a `RequestView` and a parallel `IoStatus` array. Use the same backend for the link and the launch.
 
 ```cpp
 mflashkv::IoBatch batch{link.device, {d_items, d_count, capacity}, d_results};
 ```
 
-- `d_items` holds `capacity` entries of type `mflashkv::IoRequest`. Each gives a zero-based block number relative to the link's `first_block`, the absolute address of a 4 KiB device page, and its NIC key (CUDA RoCE) or zero (CUDA local and Ascend). One batch can span multiple registered allocations. A read fills the page and a write consumes it.
+- `d_items` holds `capacity` entries of type `mflashkv::IoRequest`. Each gives a zero-based block number relative to the link's `first_block`, the absolute address of a 4 KiB device page, and a registration key (`lkey`). For RoCE, use the key from the registration covering the page. Use zero for local NVMe and Ascend. One batch can span multiple registered allocations. A read fills the page and a write consumes it.
 - `d_count` points to one device-side `uint32_t` per link. Allocate `capacity` results starting at `d_results`. Align the array to `alignof(mflashkv::IoStatus)` and reserve `capacity * sizeof(mflashkv::IoStatus)` bytes. The size and alignment are both 64 bytes, which keeps adjacent results on separate AIV cache lines. Rebuild callers migrating from the old 8-byte layout.
 - Copy the descriptors to a contiguous device array. A link can appear once per execution. The caller supplies distinct destination blocks for writes and orders reads with overlapping destination buffers.
 - Enqueue submit, any independent work, then finish on the same native stream. Submit samples each device count and issues up to `depth - 1` requests per link. Finish completes the first wave and issues the rest. A zero device count leaves its link idle. A descriptor count of zero enqueues no kernel.
@@ -34,40 +35,71 @@ mflashkv::IoBatch batch{link.device, {d_items, d_count, capacity}, d_results};
 
 `results[i]` describes `items[i]` on the same link. With a valid count, entries left unsubmitted after an earlier wave fails retain `NotCompleted`. If count exceeds capacity, submit rejects the link's batch and writes results only within capacity. A link failure preserves results from earlier completed waves and from other links. Consume read data only for requests marked `Success`.
 
-## CUDA
+## GPU transport
 
-Recompile CUDA callers when upgrading to local SSD support. The host and device link descriptors have grown.
+Use one GPU backend per application. Compile every translation unit that includes `<mflashkv/io.hpp>` with one of the following flags and with `-DMFLASHKV_IO_DEPTH=<DEPTH>` matching the library build (default 2048).
 
-### RoCE connection and memory
+| Build | Compiler flag | Library |
+|---|---|---|
+| `make cuda` or `make cuda-local` | `-DMFLASHKV_BACKEND_CUDA` | `libmflashkv_cuda.a` |
+| `make hip` | `-DMFLASHKV_BACKEND_HIP` | `libmflashkv_hip.a` |
+| `make musa` | `-DMFLASHKV_BACKEND_MUSA` | `libmflashkv_musa.a` |
 
-1. Call `cuda::create_context` with the initiator GPU, local HCA and RoCEv2 GID index. The context owns the protection domain. Serialize its host operations.
-2. Import the target QID with `cuda::prepare_link`, exchange the local peer with the SSD host, then call `cuda::activate_link` after the target acknowledges connection. Each link owns one local RC queue pair and one remote NVMe queue pair. The exported depth can be smaller than the build-time maximum.
-3. Call `cuda::register_buffer` for each caller-owned GPU allocation or range. Set each request's address and `lkey` from the registration that covers its full page. The context tracks the MR for cleanup. Only payload pages require NIC registration. Batch descriptors, counts and results may use any GPU-accessible memory.
+When upgrading, rebuild the application and library together. Replace backend-specific transport includes with `<mflashkv/io.hpp>` and use `mflashkv::` for GPU calls and types. Set option fields by name because the layout has changed. Standalone CUDA PureLRU uses `<mflashkv/lru.hpp>` and the same namespace.
 
-### Local SSD
-
-Open a QID with `cuda::open_local_link(options, &link)`, where `LocalLinkOptions` supplies the GPU, target index, QID and block range. Check `link.transport == cuda::LinkTransport::Local` on the host. Both transports expose the target queue in `link.remote.nvme` and the SSD-visible slot addresses in `link.remote.memory.data_dma`. The SQ, CQ, data and doorbell regions in `link.remote.memory` hold CUDA addresses on local links and RNIC addresses and keys on RoCE links. Slot `i` starts at `data.addr + i * 4096` in either transport.
-
-Submit `link.device` in the same `IoBatch` as usual, with a device address and zero key for each local request. A full CUDA build accepts local and RoCE links in the same batch array. Local links keep `link.context == nullptr`; the library manages their target mappings and CUDA registration during open and close. Retire graph references and close the link with `cuda::close_link(&link)`.
-
-Before claiming the QID, the library checks the queue depth and block range. For HBM it also checks the owning GPU and its DMA write ordering, so the caller can correct the GPU selection and retry. A claimed QID can be used again after target reinitialization. If local open or close returns `cuda::kProcessExitRequired` (`-EOWNERDEAD`), exit the process to release its CUDA mappings and target file before stopping the target.
-
-### Execution and completion
+`mflashkv::Stream` aliases the selected runtime's stream type. This example works across the three GPU backends.
 
 ```cpp
-int read_cuda(const mflashkv::IoBatch* batches, uint32_t n, cudaStream_t stream) {
-    int rc = mflashkv::cuda::submit_batches(batches, n, stream, mflashkv::Operation::Read);
+#include <mflashkv/io.hpp>
+
+int read_batch(const mflashkv::IoBatch* batches, uint32_t n, mflashkv::Stream stream) {
+    int rc = mflashkv::submit_batches(batches, n, stream, mflashkv::Operation::Read);
     if (rc) return rc;
-    return mflashkv::cuda::finish_batches(batches, n, stream);
+    return mflashkv::finish_batches(batches, n, stream);
 }
 ```
 
-Pair the two kernels in stream order, or use an event or graph edge across CUDA streams. One warp owns each link's queues. CUDA Local uses 16 warps to copy read data to the addresses in the requests. The optional final argument of `cuda::finish_batches` selects the read policy.
+### RoCE connection and memory
+
+Set `gpu`, `hca`, `rd_atomic` and `traffic_class` directly on `ContextOptions`. The selected backend defines the fields under `backend`. For example, set `options.backend.gid_index` on CUDA or MUSA, and `options.backend.provider` on HIP.
+
+| Backend | `ContextOptions::backend` | `LinkOptions::backend` |
+|---|---|---|
+| CUDA | `gid_index`, `port`, `path_mtu`, `timeout_ns` | — |
+| HIP | `provider`, `nic_queue_depth`, `timeout_ns` | — |
+| MUSA | `gid_index`, `port`, `path_mtu` | `max_polls` |
+
+1. Call `create_context` with the GPU and local HCA. CUDA and MUSA require a GID index. HIP uses XIO's port and GID selection. Serialize host calls on each context.
+2. Pass the target endpoint to `prepare_link`, exchange the local peer with the SSD host, then call `activate_link` after the target acknowledges the connection. Each link owns one local RC queue pair and one remote NVMe queue pair.
+3. Call `register_buffer` for each payload allocation or range. Supply the corresponding address and `buffer.view.lkey` for each page. CUDA and MUSA allow multiple links to share a registration in one context. HIP currently needs one context per link and a separate registration in each context. Batch metadata requires only GPU access.
+
+### Link diagnostics
+
+`query_link_state` returns the host lifecycle. Use `link.device` as an opaque handle in `IoBatch`. After finish completes, read the device pointers `link.diagnostics.fault` and `link.diagnostics.statistics` in a kernel or copy their contents to the host before closing the link. A CQ head acknowledgement can fail after a request has succeeded. The [MUSA example](examples/musa/common.hpp) checks both results.
+
+## CUDA
+
+### Local SSD
+
+Open a QID with `open_local_link(options, &link)`, where `LocalLinkOptions` supplies the GPU, target index, QID and block range. Check `link.transport == LinkTransport::Local` on the host. Both transports expose the target queue in `link.remote.nvme` and the SSD-visible slot addresses in `link.remote.memory.data_dma`. The SQ, CQ, data and doorbell regions in `link.remote.memory` hold CUDA addresses on local links and RNIC addresses and keys on RoCE links. Slot `i` starts at `data.addr + i * 4096` in either transport.
+
+Submit `link.device` in the same `IoBatch` as usual, with a device address and zero key for each local request. A full CUDA build accepts local and RoCE links in the same batch array. Local links keep `link.context == nullptr`; the library manages their target mappings and CUDA registration during open and close. Retire graph references and close the link with `close_link(&link)`.
+
+Before claiming the QID, the library checks the queue depth and block range. For HBM it also checks the owning GPU. Hopper and newer GPUs must support native ordering of incoming DMA writes. If local open or close returns `kProcessExitRequired` (`-EOWNERDEAD`), exit the process to release its CUDA mappings and target file before stopping the target.
+
+- **Exclusive** uses target-created queues in namespace 1. Reinitialize the target before reusing a claimed QID.
+- **[Shared](target/README.md#shared-mode)** uses index 0 and one-based poll queue ordinals. Use `target_ctl query 0 1` to find the number of available links (`poll_queues`). `LocalLinkOptions::first_block` is relative to the partition. A zero `block_count` selects all remaining complete 4 KiB blocks. The library adds the partition offset once when it creates the device link. A successful `close_link` returns the queue positions and allows the QID to be reopened. Finish a pending submission before retrying `-EBUSY`. A faulted or abandoned queue cannot be reused.
+
+### Execution and completion
+
+Pair the two kernels in stream order, or use an event or graph edge across CUDA streams. CUDA submits the first wave with 256 threads per link. Warp 0 manages the RNIC queue and submits any subsequent waves during finish. CUDA Local uses 16 warps to copy read data to the addresses in the requests. The optional final argument of `finish_batches` selects the read policy.
 
 | Read policy | CUDA Local | CUDA RoCE |
 |---|---|---|
 | `Fused` (default) | Takes a CQ snapshot, copies the wave's staging slots, then checks the snapshot. Each retry copies only slots whose CIDs are still outstanding. | Posts CQ and payload reads in one NIC submission. Polling can reread pending pages and any pages between them. |
 | `Pipelined` | Copies individual slots as their successful CQEs arrive. | Fetches pages for successful NVMe commands in windows after reading the CQ. |
+
+On Ampere and Ada with local HBM staging, both policies wait for all CQEs in the wave. If any request succeeded, the SSD fetches one more command from GPU memory to order its earlier DMA writes. This command reads one LBA from a successful request into the spare staging slot. After it completes successfully, the GPU copies the entire wave, so even a failed request's destination may be overwritten. A failed synchronization read faults the link and leaves the affected requests with `TransportError`.
 
 The policy is selected at enqueue or capture time and applies to all waves on all links in that call. Writes read only the NVMe CQ during completion. Each wave's timeout starts when its NVMe commands are published. For the first wave, this includes the interval between submit and finish.
 
@@ -75,14 +107,36 @@ With `Fused`, a destination can be modified before its final NVMe CQE arrives or
 
 ### Cleanup and diagnostics
 
-On CUDA, a NIC error, invalid CQE or timeout during completion sets `link.device->state.fault` and stops further I/O on that link. After synchronization, the device descriptor also contains cumulative link statistics. Check `fault` when assessing the whole link's health. A CQ head acknowledgement can fail after individual request results have already been recorded.
+On CUDA, a NIC error, invalid CQE or timeout during completion sets the device fault flag and stops further I/O on that link.
 
 A host launch returning 0 means the kernel was enqueued. Check CUDA synchronization for execution errors. If graph capture fails, end capture and discard the graph. If an ordinary enqueue fails partway through execution, an asynchronous CUDA error occurs or the link faults, stop using the link. Stop submissions and retire graph references before cleanup. Keep all referenced memory alive until cleanup succeeds.
 
 - **Local:** call `close_link(&link)` for each local link. The library synchronizes the GPU, releases the link's target mappings and closes its target file. Local links have `context == nullptr` and are not released by `close_context`.
 - **RoCE:** call `close_context(&context)`. It isolates the context's NIC queue pairs, synchronizes the GPU and releases its links and buffer registrations. Success invalidates all link and buffer handles owned by that context.
 
-For mixed local and RoCE batches, perform both cleanup steps. After successful cleanup, free the caller-owned descriptors, metadata and payload allocations. Partial initialization can leave cleanup records, so use the corresponding close function even after a setup failure. If close fails, retain the affected memory and retry; `-EOWNERDEAD` requires exiting and restarting the process. Stop the SSD target separately with its STOP operation after all initiators have closed their links.
+For mixed local and RoCE batches, perform both cleanup steps. Call the corresponding close function even after a partial setup failure. Keep the affected memory alive until cleanup succeeds. Retry recoverable errors. On `-EOWNERDEAD`, exit the process.
+
+A faulted Shared link returns `-EIO` on close. Retrying cannot return the queue to Linux. Exit the process and follow the [Shared recovery instructions](target/README.md#shared-mode). On normal shutdown, stop the SSD target after all initiators have closed their links.
+
+## HIP
+
+HIP uses ROCm XIO to drive a GPU-resident queue pair connected to the verbs target.
+
+| | HIP behavior |
+|---|---|
+| Links per context | rocm-xio opens one protection domain and one RC queue pair per context. A context carries one link in its lifetime. A second `prepare_link` returns `-EBUSY`. Open one context per link and register payload memory in the context of the link that uses it. |
+| Local address | `create_context` takes the HCA name and an optional provider name. rocm-xio selects the RoCEv2 GID on port 1 and connects at the port's active MTU, so `prepare_link` returns `-ENOTSUP` for a target whose path MTU limit is lower. |
+| NIC work | One 32-thread block serves each link. Lane 0 sends the payload in one RDMA write if all pages in a write wave are contiguous and share an `lkey`. Otherwise it sends one write per page. |
+| Submission | `submit_batches` enqueues the kernel and returns. The kernel waits for payload and SQ writes to complete before ringing the NVMe doorbell. |
+| Read policy | `Fused` and `Pipelined` both read the CQ first and fetch pages for successful NVMe commands. |
+| Timeout | Each wave has an NVMe completion deadline. XIO waits for NIC completions without a deadline, so a NIC that stops completing blocks the kernel. |
+| Failures | rocm-xio aborts the process when it cannot open the RDMA device or connect the queue pair. `-EOWNERDEAD` is not used. |
+
+Graph capture is not exercised by the examples. Stop submissions before calling `close_context`. It isolates the queue pair, synchronizes the GPU and releases the link, the registrations and the rocm-xio backend.
+
+## MUSA
+
+MUSA supports RoCE with DRAM staging. Set `link_options.backend.max_polls` to bound NIC completion polls per wave. Stop submissions and retire graphs before `close_context`. Free payload memory only after cleanup succeeds.
 
 ## Ascend
 

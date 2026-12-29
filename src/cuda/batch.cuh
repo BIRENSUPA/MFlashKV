@@ -1,7 +1,7 @@
 #pragma once
 #include "rdma.cuh"
 
-namespace mflashkv::cuda::detail {
+namespace mflashkv::detail {
 // Each group of at most kReadSge pages uses a control segment, a remote address
 // and one local data segment per page.
 __device__ inline uint32_t scatter_blocks(uint32_t n) {
@@ -27,7 +27,8 @@ __device__ inline void scatter_pages(DeviceLink* q, const Lanes& L, const IoRequ
 
 // On rejection no command or payload has been posted. Write block uniqueness is
 // a caller invariant. Each request's address and lkey refer to the same registration.
-__device__ inline bool post_roce(DeviceLink* q, const Lanes& L, Operation op, const IoRequest* req,
+template <class Group>
+__device__ inline bool post_roce(DeviceLink* q, const Group& L, Operation op, const IoRequest* req,
                                    uint32_t n, IoStatus* results, uint32_t tail) {
     const bool write = op == Operation::Write;
     bool bad = false, contiguous = true;
@@ -37,21 +38,17 @@ __device__ inline bool post_roce(DeviceLink* q, const Lanes& L, Operation op, co
             contiguous &= req[i].lkey == req[0].lkey &&
                           uintptr_t(req[i].address) - uintptr_t(req[0].address) == uint64_t(i) * kBlockBytes;
     }
-    if (__any_sync(L.mask, bad) || q->state.fault)
+    if (L.any(bad) || q->state.fault)
         return false;
-    contiguous = write && __all_sync(L.mask, contiguous);
+    contiguous = write && L.all(contiguous);
     const auto& nvme = q->remote.nvme;
     const auto& nic = q->remote.connection->nic;
     const auto& state = q->state.nvme;
     const uint32_t first = min(n, nvme.depth - state.sq_tail);
     const uint32_t sq_writes = 1 + (first < n), cq_reads = 1 + (n > nvme.depth - state.cq_head);
-    const uint32_t required = sq_writes + 2 + cq_reads + (contiguous ? 1 : scatter_blocks(n));
+    const uint32_t required = sq_writes + 2 + cq_reads + (contiguous ? 1 : scatter_blocks(n)) + mcst_blocks();
     if (required + q->state.nic.sq_pending_blocks > min(uint32_t(nic.sq_wqe_num), nic.cq_sq.cqe_num))
         return false;
-    if (contiguous)
-        enqueue(q, L, true, q->remote.memory.data, 0, req[0].address, req[0].lkey, n * kBlockBytes, false);
-    else if (write)
-        scatter_pages(q, L, req, 0, n, true);
     for (uint32_t i = L.rank; i < n; i += L.size) {
         q->local.storage->nvme_sq_staging[i] = block_command(q, op, i, req[i].block_id);
         results[i] = {IoCode::Pending};
@@ -59,19 +56,17 @@ __device__ inline bool post_roce(DeviceLink* q, const Lanes& L, Operation op, co
     if (!L.rank)
         q->local.storage->sq_doorbell_value = tail;
     sync(L);
-    auto* sq = reinterpret_cast<unsigned char*>(q->local.storage->nvme_sq_staging);
-    publish_nvme_sq(q, L, sq, n, first);
+    // Only warp 0 owns the RNIC queue. Post the payload before the NVMe commands.
+    if (L.rank < 32) {
+        const auto warp = group();
+        if (contiguous)
+            enqueue(q, warp, true, q->remote.memory.data, 0, req[0].address, req[0].lkey, n * kBlockBytes, false);
+        else if (write)
+            scatter_pages(q, warp, req, 0, n, true);
+        auto* sq = reinterpret_cast<unsigned char*>(q->local.storage->nvme_sq_staging);
+        publish_nvme_sq(q, warp, sq, n, first);
+    }
     return true;
-}
-
-__device__ inline bool await_nic(DeviceLink* q, const Lanes& L, uint64_t deadline) {
-    int rc;
-    do {
-        if (bcast(L, now_ns()) > deadline)
-            return false;
-        rc = poll_send_cq(q, L);
-    } while (rc == EBUSY);
-    return rc == 0;
 }
 
 __device__ inline bool ready(const uint32_t* seen, const IoStatus* results, uint32_t i) {
@@ -83,7 +78,7 @@ __device__ inline bool ready(const uint32_t* seen, const IoStatus* results, uint
 __device__ inline bool fetch_ready(DeviceLink* q, const Lanes& L, const SubmitState& wave,
                                    const IoRequest* req, IoStatus* results, const uint32_t* seen) {
     const auto& nic = q->remote.connection->nic;
-    const uint32_t room = min(uint32_t(nic.sq_wqe_num), nic.cq_sq.cqe_num);
+    const uint32_t room = min(uint32_t(nic.sq_wqe_num), nic.cq_sq.cqe_num) - mcst_blocks();
     uint32_t i = 0;
     while (i < wave.count && !ready(seen, results, i))
         ++i;
@@ -108,8 +103,7 @@ __device__ inline bool fetch_ready(DeviceLink* q, const Lanes& L, const SubmitSt
             q->state.nic.sq_pending_blocks += used;
             q->statistics.data_reads += pages;
         }
-        ring(q, L);
-        if (!await_nic(q, L, wave.deadline_ns))
+        if (!complete_reads(q, L, wave))
             return false;
         for (uint32_t j = begin + L.rank; j < i; j += L.size)
             if (ready(seen, results, j))
@@ -159,8 +153,7 @@ __device__ inline WaveResult finish_roce(DeviceLink* q, const Lanes& L, const Su
         }
         if (!L.rank)
             ++q->statistics.cq_reads;
-        ring(q, L);
-        if (!await_nic(q, L, wave.deadline_ns) ||
+        if (!complete_reads(q, L, wave) ||
             !consume_cq(q, L, wave, seen, results, completed, errors, [&](uint32_t pos) {
                 const auto* entry = q->local.storage->nvme_cq_snapshot + pos;
                 return reinterpret_cast<const volatile uint64_t*>(entry)[1];
@@ -186,4 +179,4 @@ __device__ inline WaveResult finish_roce(DeviceLink* q, const Lanes& L, const Su
         return WaveResult::TransportError;
     return errors ? WaveResult::NvmeError : WaveResult::Success;
 }
-} // namespace mflashkv::cuda::detail
+} // namespace mflashkv::detail
