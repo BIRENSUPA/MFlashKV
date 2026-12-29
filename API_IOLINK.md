@@ -87,7 +87,7 @@ Submit `link.device` in the same `IoBatch` as usual, with a device address and z
 
 Before claiming the QID, the library checks the queue depth and block range. For HBM it also checks the owning GPU. Hopper and newer GPUs must support native ordering of incoming DMA writes. If local open or close returns `kProcessExitRequired` (`-EOWNERDEAD`), exit the process to release its CUDA mappings and target file before stopping the target.
 
-- **Exclusive** uses target-created queues in namespace 1. Reinitialize the target before reusing a claimed QID.
+- **Exclusive** uses target-created queues in namespace 1. With DRAM staging, closing a link resets its queue pair so the QID can be claimed again. A QID whose reset failed, or one using HBM, needs the target reinitialized first.
 - **[Shared](target/README.md#shared-mode)** uses index 0 and one-based poll queue ordinals. Use `target_ctl query 0 1` to find the number of available links (`poll_queues`). `LocalLinkOptions::first_block` is relative to the partition. A zero `block_count` selects all remaining complete 4 KiB blocks. The library adds the partition offset once when it creates the device link. A successful `close_link` returns the queue positions and allows the QID to be reopened. Finish a pending submission before retrying `-EBUSY`. A faulted or abandoned queue cannot be reused.
 
 ### Execution and completion
