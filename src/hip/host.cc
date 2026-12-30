@@ -351,7 +351,7 @@ int prepare_link(IoContext* c, const LinkOptions& options, IoLink* link, mflashk
     *peer = {};
     peer->abi = MFLASHKV_ABI;
     peer->path_mtu = c->active_mtu;
-    peer->qid = options.endpoint.qid;
+    peer->qid = link->remote.nvme.qid;
     peer->qpn = uint32_t(self.qpn);
     memcpy(peer->gid, self.gid.raw, sizeof(peer->gid));
     return 0;
